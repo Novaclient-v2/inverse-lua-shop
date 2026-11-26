@@ -114,7 +114,7 @@ async function sendKeyEmail(email, duration, code, amount, orderId) {
           <!-- Key -->
           <p style="color:#565b67;margin:0 0 6px;font-size:14px">Your ${noun}:</p>
           <p style="font-family:monospace;font-size:18px;font-weight:700;background:#f4f4f5;padding:14px 16px;border-radius:8px;letter-spacing:1px;word-break:break-all;margin:0 0 14px">${code}</p>
-          <p style="color:#565b67;font-size:14px">${noun === 'account' ? 'Format is login;password. Sign in and change the password right away.' : 'Paste this key into NovaClient to activate.'}</p>
+          <p style="color:#565b67;font-size:14px">${noun === 'account' ? 'Format is login;password. Sign in and change the password right away.' : `Paste this key into ${label.split(' — ')[0]} to activate.`}</p>
         </div>`,
       }),
     });

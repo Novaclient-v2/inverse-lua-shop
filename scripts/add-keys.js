@@ -7,13 +7,13 @@
 //    node scripts/add-keys.js --stock
 //        → prints how many unused keys you have per duration
 //
-//    node scripts/add-keys.js nova-day keys-day.txt
+//    node scripts/add-keys.js konami-day keys-day.txt
 //        → loads every line of keys-day.txt as a 1-DAY key
 //
-//    node scripts/add-keys.js nova-week  KEY1 KEY2 KEY3
+//    node scripts/add-keys.js konami-week  KEY1 KEY2 KEY3
 //        → loads the keys you type directly, as 1-WEEK keys
 //
-//  Product codes are listed in products.js (nova-day, nova-week, nova-month, fallen-standard)
+//  Product codes are listed in products.js (konami-day, konami-week, konami-month, fallen-standard)
 // ─────────────────────────────────────────────────────────────
 
 const fs = require('fs');
@@ -36,7 +36,7 @@ if (args[0] === '--stock' || args[0] === 'stock') {
 const duration = args[0];
 if (!PRODUCTS[duration]) {
   console.error('\n  ✗ First argument must be a product code: ' + SKUS.join(', '));
-  console.error('    e.g.  node scripts/add-keys.js nova-week keys-week.txt\n');
+  console.error('    e.g.  node scripts/add-keys.js konami-week keys-week.txt\n');
   process.exit(1);
 }
 
