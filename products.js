@@ -5,8 +5,8 @@
 //  To add a product, add a line here and an option in public/index.html.
 // ─────────────────────────────────────────────────────────────
 module.exports = {
-  'konami-day':      { name: 'Konami — 1 Day Key',        amount: 299,  noun: 'key' },
-  'konami-week':     { name: 'Konami — 1 Week Key',       amount: 599,  noun: 'key' },
-  'konami-month':    { name: 'Konami — 1 Month Key',      amount: 1399, noun: 'key' },
+  'konami-3day':     { name: 'Konami — 3 Day Key',        amount: 500,  noun: 'key' },
+  'konami-month':    { name: 'Konami — 1 Month Key',      amount: 1000, noun: 'key' },
+  'konami-lifetime': { name: 'Konami — Lifetime Key',     amount: 1500, noun: 'key' },
   'fallen-standard': { name: 'Fallen Account — Standard', amount: 215,  noun: 'account' },
 };
