@@ -44,7 +44,22 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_keys_lookup ON keys (duration, status);
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash     TEXT    PRIMARY KEY,          -- sha256 of the cookie value (raw token never stored)
+    discord_id     TEXT    NOT NULL,
+    username       TEXT,
+    avatar         TEXT,
+    email          TEXT,                         -- Discord email, only if Discord says it's verified
+    expires_at     INTEGER NOT NULL
+  );
 `);
+
+// Add discord_id to orders on existing databases (safe to run every start).
+if (!db.prepare(`PRAGMA table_info(orders)`).all().some(c => c.name === 'discord_id')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN discord_id TEXT`);
+}
+db.exec(`CREATE INDEX IF NOT EXISTS idx_orders_discord ON orders (discord_id)`);
 
 // ---- Key inventory ----
 
@@ -105,11 +120,41 @@ function getOrder(sessionId) {
   return db.prepare(`SELECT * FROM orders WHERE session_id = ?`).get(sessionId);
 }
 
-function saveOrder({ sessionId, email, duration, amount, method, keyCode }) {
+function saveOrder({ sessionId, email, duration, amount, method, keyCode, discordId = null }) {
   db.prepare(
-    `INSERT OR REPLACE INTO orders (session_id, email, duration, amount, method, key_code, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(sessionId, email, duration, amount, method, keyCode, Date.now());
+    `INSERT OR REPLACE INTO orders (session_id, email, duration, amount, method, key_code, created_at, discord_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(sessionId, email, duration, amount, method, keyCode, Date.now(), discordId);
+}
+
+// ---- Discord accounts ----
+
+function createSession({ tokenHash, discordId, username, avatar, email, expiresAt }) {
+  db.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(Date.now());
+  db.prepare(
+    `INSERT INTO sessions (token_hash, discord_id, username, avatar, email, expires_at) VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(tokenHash, discordId, username, avatar, email, expiresAt);
+}
+
+function getSession(tokenHash) {
+  const row = db.prepare(`SELECT * FROM sessions WHERE token_hash = ?`).get(tokenHash);
+  if (!row) return null;
+  if (row.expires_at < Date.now()) { deleteSession(tokenHash); return null; }
+  return row;
+}
+
+function deleteSession(tokenHash) {
+  db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
+}
+
+// Orders that belong to a Discord user: bought while logged in, or bought
+// with the same (Discord-verified) email before they ever logged in.
+function ordersForUser(discordId, email) {
+  return db.prepare(
+    `SELECT session_id, duration, amount, method, key_code, created_at FROM orders
+     WHERE discord_id = ? OR (? IS NOT NULL AND lower(email) = lower(?))
+     ORDER BY created_at DESC LIMIT 200`
+  ).all(discordId, email || null, email || null);
 }
 
 module.exports = {
@@ -120,4 +165,8 @@ module.exports = {
   claimKey,
   getOrder,
   saveOrder,
+  createSession,
+  getSession,
+  deleteSession,
+  ordersForUser,
 };

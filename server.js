@@ -16,6 +16,7 @@
 // ─────────────────────────────────────────────────────────────
 
 require('dotenv').config();
+const crypto = require('crypto');
 const express = require('express');
 const path = require('path');
 const Stripe = require('stripe');
@@ -29,6 +30,8 @@ const {
   PORT = 3000,
   RESEND_API_KEY,                                   // email service (optional)
   FROM_EMAIL = 'Nova <onboarding@resend.dev>', // sender address
+  DISCORD_CLIENT_ID,                                // Discord login (optional)
+  DISCORD_CLIENT_SECRET,
 } = process.env;
 
 if (!STRIPE_SECRET_KEY) {
@@ -143,6 +146,7 @@ function fulfill(session) {
   const duration = session.metadata?.duration;
   const method = session.metadata?.method || 'card';
   const email = session.customer_details?.email || session.metadata?.email || '';
+  const discordId = session.metadata?.discord_id || null;
 
   if (!PRODUCTS[duration]) {
     console.error('Paid session with unknown duration:', sessionId, duration);
@@ -154,16 +158,136 @@ function fulfill(session) {
   if (!code) {
     // Paid but we're out of stock — record the order with no key so it shows
     // up in your admin list, and alert yourself. You should refund or restock.
-    db.saveOrder({ sessionId, email, duration, amount: session.amount_total, method, keyCode: null });
+    db.saveOrder({ sessionId, email, duration, amount: session.amount_total, method, keyCode: null, discordId });
     console.error('⚠️  OUT OF STOCK — paid order with no key to give:', sessionId, duration, email);
     return db.getOrder(sessionId);
   }
 
-  db.saveOrder({ sessionId, email, duration, amount: session.amount_total, method, keyCode: code });
+  db.saveOrder({ sessionId, email, duration, amount: session.amount_total, method, keyCode: code, discordId });
   console.log(`✓ Fulfilled ${sessionId} — ${duration} → ${code} → ${email}`);
   sendKeyEmail(email, duration, code, session.amount_total, sessionId); // fire-and-forget; emails key + receipt if Resend is configured
   return db.getOrder(sessionId);
 }
+
+// ──────────────────────────────────────────────────────────────
+//  Accounts — "Log in with Discord" (OAuth2). A login creates a random
+//  session token kept in an HttpOnly cookie; only its sha256 is stored.
+// ──────────────────────────────────────────────────────────────
+const SESSION_COOKIE = 'nova_sid';
+const STATE_COOKIE = 'nova_oauth_state';
+const SESSION_DAYS = 30;
+const SECURE_COOKIES = PUBLIC_URL.startsWith('https://');
+const DISCORD_REDIRECT = `${PUBLIC_URL}/auth/discord/callback`;
+const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) {
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch (e) {}
+    }
+  }
+  return out;
+}
+
+function setCookie(res, name, value, maxAgeSec) {
+  const bits = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAgeSec}`];
+  if (SECURE_COOKIES) bits.push('Secure');
+  res.append('Set-Cookie', bits.join('; '));
+}
+
+function currentUser(req) {
+  const token = parseCookies(req)[SESSION_COOKIE];
+  return token ? db.getSession(sha256(token)) : null;
+}
+
+function avatarUrl(u) {
+  if (u.avatar) return `https://cdn.discordapp.com/avatars/${u.discord_id}/${u.avatar}.png?size=64`;
+  const idx = Number((BigInt(u.discord_id) >> 22n) % 6n);
+  return `https://cdn.discordapp.com/embed/avatars/${idx}.png`;
+}
+
+// Step 1: send the buyer to Discord to approve.
+app.get('/auth/discord', (req, res) => {
+  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) return res.status(503).send('Discord login is not set up yet.');
+  const state = crypto.randomBytes(16).toString('hex');
+  setCookie(res, STATE_COOKIE, state, 600);
+  const q = new URLSearchParams({
+    client_id: DISCORD_CLIENT_ID, response_type: 'code', redirect_uri: DISCORD_REDIRECT,
+    scope: 'identify email', state, prompt: 'none',
+  });
+  res.redirect(`https://discord.com/oauth2/authorize?${q}`);
+});
+
+// Step 2: Discord sends them back here with a one-time code.
+app.get('/auth/discord/callback', async (req, res) => {
+  const { code, state } = req.query;
+  const expected = parseCookies(req)[STATE_COOKIE];
+  setCookie(res, STATE_COOKIE, '', 0);
+  if (!code || !state || !expected || state !== expected) return res.redirect('/?login=failed');
+  try {
+    const tokRes = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: DISCORD_CLIENT_ID, client_secret: DISCORD_CLIENT_SECRET,
+        grant_type: 'authorization_code', code: String(code), redirect_uri: DISCORD_REDIRECT,
+      }),
+    });
+    if (!tokRes.ok) throw new Error('token exchange ' + tokRes.status + ' ' + (await tokRes.text()));
+    const tok = await tokRes.json();
+    const meRes = await fetch('https://discord.com/api/users/@me', { headers: { Authorization: `Bearer ${tok.access_token}` } });
+    if (!meRes.ok) throw new Error('users/@me ' + meRes.status);
+    const me = await meRes.json();
+
+    const token = crypto.randomBytes(32).toString('hex');
+    db.createSession({
+      tokenHash: sha256(token),
+      discordId: me.id,
+      username: me.global_name || me.username,
+      avatar: me.avatar || null,
+      email: me.verified && me.email ? me.email : null,
+      expiresAt: Date.now() + SESSION_DAYS * 864e5,
+    });
+    setCookie(res, SESSION_COOKIE, token, SESSION_DAYS * 86400);
+    console.log(`→ Discord login: ${me.username} (${me.id})`);
+    res.redirect('/?account=1');
+  } catch (e) {
+    console.error('Discord login error:', e.message);
+    res.redirect('/?login=failed');
+  }
+});
+
+app.post('/auth/logout', (req, res) => {
+  const token = parseCookies(req)[SESSION_COOKIE];
+  if (token) db.deleteSession(sha256(token));
+  setCookie(res, SESSION_COOKIE, '', 0);
+  res.json({ ok: true });
+});
+
+// Who's logged in (for the header).
+app.get('/api/me', (req, res) => {
+  const u = currentUser(req);
+  if (!u) return res.json({ loggedIn: false, discordEnabled: !!(DISCORD_CLIENT_ID && DISCORD_CLIENT_SECRET) });
+  res.json({ loggedIn: true, username: u.username, avatar: avatarUrl(u), email: u.email });
+});
+
+// The logged-in buyer's orders, with their keys.
+app.get('/api/me/orders', (req, res) => {
+  const u = currentUser(req);
+  if (!u) return res.status(401).json({ error: 'Not logged in' });
+  res.set('Cache-Control', 'no-store');
+  res.json(db.ordersForUser(u.discord_id, u.email).map(o => ({
+    id: o.session_id.slice(-10),
+    sku: o.duration,
+    name: PRODUCTS[o.duration]?.name || o.duration,
+    amount: o.amount,
+    method: o.method,
+    key: o.key_code,
+    date: o.created_at,
+  })));
+});
 
 // ──────────────────────────────────────────────────────────────
 //  POST /api/checkout — create a Stripe Checkout Session.
@@ -201,7 +325,7 @@ app.post('/api/checkout', async (req, res) => {
         },
         quantity: 1,
       }],
-      metadata: { duration: option, method: method, email },
+      metadata: { duration: option, method: method, email, discord_id: currentUser(req)?.discord_id || '' },
       success_url: `${PUBLIC_URL}/?paid=1&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${PUBLIC_URL}/?canceled=1`,
     });
