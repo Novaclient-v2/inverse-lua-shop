@@ -37,6 +37,10 @@
   h1, h2, h3 { font-family: var(--font); margin: 0; font-weight: 700; }
   button { font: inherit; cursor: pointer; border: none; background: none; color: inherit; }
   .mono { font-family: var(--font); }
+  /* No blinking text cursor when clicking normal text (only inside input boxes). */
+  body { caret-color: transparent; }
+  input, textarea { caret-color: var(--accent); }
+  button, .menu, .opt, .pay, .acct-btn, .tag, .eyebrow, .opts-label { -webkit-user-select: none; user-select: none; }
   .wrap { width: 100%; max-width: none; margin: 0 auto;
     padding-left: max(clamp(16px, 2.5vw, 40px), env(safe-area-inset-left, 0px));
     padding-right: max(clamp(16px, 2.5vw, 40px), env(safe-area-inset-right, 0px)); }
